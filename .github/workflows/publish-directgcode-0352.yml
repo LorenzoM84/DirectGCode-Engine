@@ -1,0 +1,58 @@
+name: Pubblica DirectGCode Cloud 0.3.52
+
+on:
+  push:
+    branches: [codex/pubblica-directgcode-0352]
+    paths: [.github/workflows/publish-directgcode-0352.yml]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: public-directgcode-release
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.repository_id == '1207069586' && github.ref == 'refs/heads/codex/pubblica-directgcode-0352'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      VERSION: v0.3.52
+      RELEASE_ID: '463695510'
+      TARGET: 6653b7ee68ac1434d05c89d1b170b511246088af
+      MSI: DirectGCode-Cloud-0.3.52-FANUC-STEP-x64.msi
+      MSI_SHA: b08214de05ff276bd13f05688e498891842f79685ae573ca239b802d35dfbe66
+      CHECKSUM_SHA: b23395b784f610dbdcf535d445de235242f1570538b805639e10068d1a7b8b7e
+    steps:
+      - name: Controlla gli asset e pubblica la release stabile
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh api "repos/$GH_REPO" --jq '.visibility' | grep -Fx public
+          current=$(gh api --paginate "repos/$GH_REPO/releases" | jq -s -e 'add')
+          jq -e --arg id "$RELEASE_ID" '
+            all(.[]; .draft or .prerelease or (.id | tostring) == $id)
+          ' <<< "$current" >/dev/null
+          release=$(gh api "repos/$GH_REPO/releases/$RELEASE_ID")
+          jq -e --arg version "$VERSION" --arg target "$TARGET" --arg msi "$MSI" \
+            --arg digest "sha256:$MSI_SHA" --arg check "sha256:$CHECKSUM_SHA" '
+            .tag_name == $version and .target_commitish == $target and (.prerelease | not)
+            and (.assets | length == 2)
+            and any(.assets[]; .name == $msi and .state == "uploaded" and .size == 237292270 and .digest == $digest)
+            and any(.assets[]; .name == "SHA256.txt" and .state == "uploaded" and .size == 110 and .digest == $check)
+          ' <<< "$release" >/dev/null
+          if jq -e '.draft' <<< "$release" >/dev/null; then
+            gh api --method PATCH "repos/$GH_REPO/releases/$RELEASE_ID" \
+              -F draft=false -F prerelease=false -f make_latest=true --silent
+          fi
+          gh api "repos/$GH_REPO/releases/latest" | jq -e --arg version "$VERSION" --arg digest "sha256:$MSI_SHA" '
+            .tag_name == $version and (.draft | not) and (.prerelease | not)
+            and any(.assets[]; .digest == $digest)
+          ' >/dev/null
+          gh api "repos/$GH_REPO/git/ref/tags/$VERSION" --jq '.object.sha' | grep -Fx "$TARGET"
+          printf '[DirectGCode Cloud 0.3.52](https://github.com/%s/releases/tag/%s)\n' "$GH_REPO" "$VERSION" >> "$GITHUB_STEP_SUMMARY"
