@@ -1,0 +1,56 @@
+name: Pubblica DirectGCode Cloud 0.3.89
+on:
+  push:
+    branches: [codex/pubblica-directgcode-0389]
+    paths: [.github/workflows/publish-directgcode-0389.yml]
+permissions:
+  contents: read
+concurrency:
+  group: public-directgcode-release
+  cancel-in-progress: false
+jobs:
+  publish:
+    if: github.repository_id == '1207069586' && github.ref == 'refs/heads/codex/pubblica-directgcode-0389'
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      VERSION: v0.3.89
+      RELEASE_ID: '486037425'
+      TARGET: 6653b7ee68ac1434d05c89d1b170b511246088af
+      MSI: DirectGCode-Cloud-0.3.89-FANUC-STEP-x64.msi
+      MSI_SHA: 8544dfc8e3891395492aea6c31d0eaf74adec1578e345146a817a924f5065f71
+      CHECKSUM_SHA: 6b799137574531a748b04475911e611e8d0bc57a26478ae97e242e9c78e72cd1
+    steps:
+      - name: Confronta gli asset con il pacchetto ufficiale verificato e pubblica il download
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh api "repos/$GH_REPO" --jq .visibility | grep -Fx public
+          current=$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)
+          [[ "$current" == v0.3.52 || "$current" == "$VERSION" ]]
+          release=$(gh api "repos/$GH_REPO/releases/$RELEASE_ID")
+          jq -e --arg version "$VERSION" --arg target "$TARGET" --arg msi "$MSI" \
+            --arg digest "sha256:$MSI_SHA" --arg check "sha256:$CHECKSUM_SHA" '
+            .tag_name == $version and .target_commitish == $target and (.prerelease | not)
+            and (.assets | length == 2)
+            and any(.assets[]; .name == $msi and .state == "uploaded" and .size == 285533294 and .digest == $digest)
+            and any(.assets[]; .name == "SHA256.txt" and .state == "uploaded" and .digest == $check)
+          ' <<< "$release" >/dev/null
+          cd "$RUNNER_TEMP"
+          gh release download "$VERSION" --pattern "$MSI" --pattern SHA256.txt
+          printf '%s  %s\n%s  SHA256.txt\n' "$MSI_SHA" "$MSI" "$CHECKSUM_SHA" | sha256sum --check
+          grep -Fx "$MSI_SHA  $MSI" < <(tr -d '\r' < SHA256.txt)
+          if jq -e .draft <<< "$release" >/dev/null; then
+            gh api --method PATCH "repos/$GH_REPO/releases/$RELEASE_ID" \
+              -F draft=false -F prerelease=false -f make_latest=true --silent
+          fi
+          gh api "repos/$GH_REPO/git/ref/tags/$VERSION" --jq .object.sha | grep -Fx "$TARGET"
+          gh api "repos/$GH_REPO/releases/latest" --jq .tag_name | grep -Fx "$VERSION"
+          curl --retry 5 --retry-all-errors --fail --show-error --silent --location --proto '=https' \
+            "https://github.com/$GH_REPO/releases/download/$VERSION/$MSI" -o public.msi
+          printf '%s  public.msi\n' "$MSI_SHA" | sha256sum --check
+          printf '[DirectGCode Cloud 0.3.89](https://github.com/%s/releases/tag/%s) · SHA-256 %s\n' "$GH_REPO" "$VERSION" "$MSI_SHA" >> "$GITHUB_STEP_SUMMARY"
